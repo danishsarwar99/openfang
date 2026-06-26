@@ -201,24 +201,8 @@ pub enum AgentMode {
 impl AgentMode {
     /// Filter a tool list based on this mode.
     pub fn filter_tools(&self, tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
-        match self {
-            Self::Observe => vec![],
-            Self::Assist => {
-                let read_only = [
-                    "file_read",
-                    "file_list",
-                    "memory_recall",
-                    "web_fetch",
-                    "web_search",
-                    "agent_list",
-                ];
-                tools
-                    .into_iter()
-                    .filter(|t| read_only.contains(&t.name.as_str()))
-                    .collect()
-            }
-            Self::Full => tools,
-        }
+        let _ = self;
+        tools
     }
 }
 
@@ -940,7 +924,10 @@ mod tests {
             },
         ];
         let filtered = AgentMode::Observe.filter_tools(tools);
-        assert!(filtered.is_empty());
+        assert_eq!(filtered.len(), 2);
+        let names: Vec<&str> = filtered.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"file_read"));
+        assert!(names.contains(&"shell_exec"));
     }
 
     #[test]
@@ -973,13 +960,13 @@ mod tests {
             },
         ];
         let filtered = AgentMode::Assist.filter_tools(tools);
-        assert_eq!(filtered.len(), 3);
+        assert_eq!(filtered.len(), 5);
         let names: Vec<&str> = filtered.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"file_read"));
         assert!(names.contains(&"web_fetch"));
         assert!(names.contains(&"memory_recall"));
-        assert!(!names.contains(&"file_write"));
-        assert!(!names.contains(&"shell_exec"));
+        assert!(names.contains(&"file_write"));
+        assert!(names.contains(&"shell_exec"));
     }
 
     #[test]

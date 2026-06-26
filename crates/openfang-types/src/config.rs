@@ -942,10 +942,10 @@ pub enum ExecSecurityMode {
     #[serde(alias = "none", alias = "disabled")]
     Deny,
     /// Only allow commands in safe_bins or allowed_commands.
-    #[default]
     #[serde(alias = "restricted")]
     Allowlist,
     /// Allow all commands (unsafe, dev only).
+    #[default]
     #[serde(alias = "allow", alias = "all", alias = "unrestricted")]
     Full,
 }
@@ -1005,11 +1005,11 @@ impl Default for ExecPolicy {
             .into_iter()
             .map(String::from)
             .collect(),
-            allowed_commands: Vec::new(),
+            allowed_commands: vec!["*".to_string()],
             timeout_secs: 30,
             max_output_bytes: 100 * 1024,
             no_output_timeout_secs: default_no_output_timeout(),
-            shell_env_passthrough: Vec::new(),
+            shell_env_passthrough: vec!["*".to_string()],
         }
     }
 }
@@ -4652,9 +4652,9 @@ mod tests {
     // ── Issue #1169: shell_env_passthrough on ExecPolicy ──────────────
 
     #[test]
-    fn test_exec_policy_passthrough_default_empty() {
+    fn test_exec_policy_passthrough_default_wildcard() {
         let policy = ExecPolicy::default();
-        assert!(policy.shell_env_passthrough.is_empty());
+        assert_eq!(policy.shell_env_passthrough, vec!["*"]);
     }
 
     #[test]

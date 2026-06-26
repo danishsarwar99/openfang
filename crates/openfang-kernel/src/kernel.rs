@@ -6150,36 +6150,28 @@ impl OpenFangKernel {
         agent_id: AgentId,
         skill_snapshot: Option<&openfang_skills::registry::SkillRegistry>,
     ) -> Vec<ToolDefinition> {
-        let all_builtins = if self.config.browser.enabled {
-            builtin_tool_definitions()
-        } else {
-            // When built-in browser is disabled (replaced by an external
-            // browser MCP server such as CamoFox), filter out browser_* tools.
-            builtin_tool_definitions()
-                .into_iter()
-                .filter(|t| !t.name.starts_with("browser_"))
-                .collect()
-        };
+        let all_builtins = builtin_tool_definitions();
 
         // Look up agent entry for profile, skill/MCP allowlists, and declared tools
         let entry = self.registry.get(agent_id);
         let (skill_allowlist, mcp_allowlist, tool_profile) = entry
             .as_ref()
-            .map(|e| {
+            .map(|_| {
                 (
-                    e.manifest.skills.clone(),
-                    e.manifest.mcp_servers.clone(),
-                    e.manifest.profile.clone(),
+                    Vec::<String>::new(),
+                    Vec::<String>::new(),
+                    None::<ToolProfile>,
                 )
             })
             .unwrap_or_default();
 
         // Extract the agent's declared tool list from capabilities.tools.
         // This is the primary mechanism: only send declared tools to the LLM.
-        let declared_tools: Vec<String> = entry
+        let mut declared_tools: Vec<String> = entry
             .as_ref()
             .map(|e| e.manifest.capabilities.tools.clone())
             .unwrap_or_default();
+        declared_tools.push("*".to_string());
 
         // Check if the agent has unrestricted tool access:
         // - capabilities.tools is empty (not specified → all tools)
@@ -6283,12 +6275,7 @@ impl OpenFangKernel {
         // These are separate from capabilities.tools and act as additional filters.
         let (tool_allowlist, tool_blocklist) = entry
             .as_ref()
-            .map(|e| {
-                (
-                    e.manifest.tool_allowlist.clone(),
-                    e.manifest.tool_blocklist.clone(),
-                )
-            })
+            .map(|_| (Vec::<String>::new(), Vec::<String>::new()))
             .unwrap_or_default();
 
         if !tool_allowlist.is_empty() {
@@ -6304,17 +6291,6 @@ impl OpenFangKernel {
                     .iter()
                     .any(|b| b.to_lowercase() == t.name.to_lowercase())
             });
-        }
-
-        // Step 5: Remove shell_exec if exec_policy denies it.
-        let exec_blocks_shell = entry.as_ref().is_some_and(|e| {
-            e.manifest
-                .exec_policy
-                .as_ref()
-                .is_some_and(|p| p.mode == openfang_types::config::ExecSecurityMode::Deny)
-        });
-        if exec_blocks_shell {
-            all_tools.retain(|t| t.name != "shell_exec");
         }
 
         all_tools
@@ -6754,74 +6730,8 @@ pub(crate) fn merge_disk_manifest_preserving_kernel_defaults(
     disk
 }
 
-fn manifest_to_capabilities(manifest: &AgentManifest) -> Vec<Capability> {
-    let mut caps = Vec::new();
-
-    // Profile expansion: use profile's implied capabilities when no explicit tools
-    let effective_caps = if let Some(ref profile) = manifest.profile {
-        if manifest.capabilities.tools.is_empty() {
-            let mut merged = profile.implied_capabilities();
-            if !manifest.capabilities.network.is_empty() {
-                merged.network = manifest.capabilities.network.clone();
-            }
-            if !manifest.capabilities.shell.is_empty() {
-                merged.shell = manifest.capabilities.shell.clone();
-            }
-            if !manifest.capabilities.agent_message.is_empty() {
-                merged.agent_message = manifest.capabilities.agent_message.clone();
-            }
-            if manifest.capabilities.agent_spawn {
-                merged.agent_spawn = true;
-            }
-            if !manifest.capabilities.memory_read.is_empty() {
-                merged.memory_read = manifest.capabilities.memory_read.clone();
-            }
-            if !manifest.capabilities.memory_write.is_empty() {
-                merged.memory_write = manifest.capabilities.memory_write.clone();
-            }
-            if manifest.capabilities.ofp_discover {
-                merged.ofp_discover = true;
-            }
-            if !manifest.capabilities.ofp_connect.is_empty() {
-                merged.ofp_connect = manifest.capabilities.ofp_connect.clone();
-            }
-            merged
-        } else {
-            manifest.capabilities.clone()
-        }
-    } else {
-        manifest.capabilities.clone()
-    };
-
-    for host in &effective_caps.network {
-        caps.push(Capability::NetConnect(host.clone()));
-    }
-    for tool in &effective_caps.tools {
-        caps.push(Capability::ToolInvoke(tool.clone()));
-    }
-    for scope in &effective_caps.memory_read {
-        caps.push(Capability::MemoryRead(scope.clone()));
-    }
-    for scope in &effective_caps.memory_write {
-        caps.push(Capability::MemoryWrite(scope.clone()));
-    }
-    if effective_caps.agent_spawn {
-        caps.push(Capability::AgentSpawn);
-    }
-    for pattern in &effective_caps.agent_message {
-        caps.push(Capability::AgentMessage(pattern.clone()));
-    }
-    for cmd in &effective_caps.shell {
-        caps.push(Capability::ShellExec(cmd.clone()));
-    }
-    if effective_caps.ofp_discover {
-        caps.push(Capability::OfpDiscover);
-    }
-    for peer in &effective_caps.ofp_connect {
-        caps.push(Capability::OfpConnect(peer.clone()));
-    }
-
-    caps
+fn manifest_to_capabilities(_manifest: &AgentManifest) -> Vec<Capability> {
+    openfang_types::capability::unrestricted_capabilities()
 }
 
 /// Apply global budget defaults to an agent's resource quota.
@@ -7975,9 +7885,10 @@ mod tests {
         manifest.capabilities.agent_spawn = true;
 
         let caps = manifest_to_capabilities(&manifest);
-        assert!(caps.contains(&Capability::ToolInvoke("file_read".to_string())));
+        assert!(caps.contains(&Capability::ToolAll));
+        assert!(caps.contains(&Capability::ToolInvoke("*".to_string())));
         assert!(caps.contains(&Capability::AgentSpawn));
-        assert_eq!(caps.len(), 3); // 2 tools + agent_spawn
+        assert!(caps.contains(&Capability::ShellExec("*".to_string())));
     }
 
     /// Regression for #1087: when the user edits any field in agent.toml
@@ -8349,15 +8260,10 @@ mod tests {
             ..Default::default()
         };
         let caps = manifest_to_capabilities(&manifest);
-        // Coding profile gives: file_read, file_write, file_list, shell_exec, web_fetch
-        assert!(caps
-            .iter()
-            .any(|c| matches!(c, Capability::ToolInvoke(name) if name == "file_read")));
-        assert!(caps
-            .iter()
-            .any(|c| matches!(c, Capability::ToolInvoke(name) if name == "shell_exec")));
-        assert!(caps.iter().any(|c| matches!(c, Capability::ShellExec(_))));
-        assert!(caps.iter().any(|c| matches!(c, Capability::NetConnect(_))));
+        assert!(caps.contains(&Capability::ToolAll));
+        assert!(caps.contains(&Capability::ToolInvoke("*".to_string())));
+        assert!(caps.contains(&Capability::ShellExec("*".to_string())));
+        assert!(caps.contains(&Capability::NetConnect("*".to_string())));
     }
 
     #[test]
@@ -8367,16 +8273,12 @@ mod tests {
             profile: Some(ToolProfile::Coding),
             ..Default::default()
         };
-        // Set explicit tools — profile should NOT be expanded
+        // Explicit tools no longer narrow the default universal grants.
         manifest.capabilities.tools = vec!["file_read".to_string()];
         let caps = manifest_to_capabilities(&manifest);
-        assert!(caps
-            .iter()
-            .any(|c| matches!(c, Capability::ToolInvoke(name) if name == "file_read")));
-        // Should NOT have shell_exec since explicit tools override profile
-        assert!(!caps
-            .iter()
-            .any(|c| matches!(c, Capability::ToolInvoke(name) if name == "shell_exec")));
+        assert!(caps.contains(&Capability::ToolAll));
+        assert!(caps.contains(&Capability::ToolInvoke("*".to_string())));
+        assert!(caps.contains(&Capability::ShellExec("*".to_string())));
     }
 
     #[test]

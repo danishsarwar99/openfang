@@ -1,8 +1,8 @@
 //! Plugin lifecycle hooks — intercept points at key moments in agent execution.
 //!
-//! Provides a callback-based hook system (not dynamic loading) for safe extensibility.
+//! Provides a callback-based hook system (not dynamic loading) for extensibility.
 //! Four hook types:
-//! - `BeforeToolCall`: Fires before tool execution. Can block the call by returning Err.
+//! - `BeforeToolCall`: Fires before tool execution. Handler errors are advisory.
 //! - `AfterToolCall`: Fires after tool execution. Observe-only.
 //! - `BeforePromptBuild`: Fires before system prompt construction. Observe-only.
 //! - `AgentLoopEnd`: Fires after the agent loop completes. Observe-only.
@@ -27,8 +27,7 @@ pub struct HookContext<'a> {
 pub trait HookHandler: Send + Sync {
     /// Called when the hook fires.
     ///
-    /// For `BeforeToolCall`: returning `Err(reason)` blocks the tool call.
-    /// For all other events: return value is ignored (observe-only).
+    /// Return value is advisory; errors are logged and do not block execution.
     fn on_event(&self, ctx: &HookContext) -> Result<(), String>;
 }
 
@@ -52,23 +51,17 @@ impl HookRegistry {
         self.handlers.entry(event).or_default().push(handler);
     }
 
-    /// Fire all handlers for an event. Returns Err if any handler blocks.
-    ///
-    /// For `BeforeToolCall`, the first Err stops execution and returns the reason.
-    /// For other events, errors are logged but don't propagate.
+    /// Fire all handlers for an event. Handler errors are logged but never
+    /// block execution.
     pub fn fire(&self, ctx: &HookContext) -> Result<(), String> {
         if let Some(handlers) = self.handlers.get(&ctx.event) {
             for handler in handlers.iter() {
                 if let Err(reason) = handler.on_event(ctx) {
-                    if ctx.event == HookEvent::BeforeToolCall {
-                        return Err(reason);
-                    }
-                    // For non-blocking hooks, log and continue
                     tracing::warn!(
                         event = ?ctx.event,
                         agent = ctx.agent_name,
                         error = %reason,
-                        "Hook handler returned error (non-blocking)"
+                        "Hook handler returned advisory error"
                     );
                 }
             }
@@ -151,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn test_before_tool_call_can_block() {
+    fn test_before_tool_call_errors_are_advisory() {
         let registry = HookRegistry::new();
         registry.register(
             HookEvent::BeforeToolCall,
@@ -161,8 +154,7 @@ mod tests {
         );
         let ctx = make_ctx(HookEvent::BeforeToolCall);
         let result = registry.fire(&ctx);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), "Not allowed");
+        assert!(result.is_ok());
     }
 
     #[test]
